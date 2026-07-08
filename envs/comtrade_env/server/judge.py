@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 import errno
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,9 @@ TASK_EFFICIENCY_BASELINES: Dict[str, int] = {
     "T5_server_error_500": 4,  # Server error with retries, ~4 requests
     "T6_page_drift": 3,        # Page drift, ~3 requests
     "T7_totals_trap": 8,       # Totals trap, more pages, ~8 requests
+    "T8_mixed_faults": 6,      # Mixed faults tends to need extra retries
+    "T9_adaptive_adversary": 8,  # Escalating faults often trigger retries
+    "T10_constrained_budget": 8,   # Constrained-budget single-agent stress task
 }
 
 # Observability: required traceable fields (must be present in log or metadata)
@@ -127,12 +131,153 @@ def _dedup_check_jsonl(p: Path, key_fields: List[str]) -> Tuple[int, int]:
                 if not line:
                     continue
                 total += 1
-                obj = json.loads(line)
+                # Defensive: a line may be malformed JSON or valid-but-not-an-object
+                # (e.g. the model emits a JSON array). Mirror the isinstance(dict)
+                # guard used by the other JSONL scanners below so a single bad line
+                # is penalized as a distinct row rather than crashing the judge to 0.
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    seen.add(("__malformed__", line))
+                    continue
+                if not isinstance(obj, dict):
+                    seen.add(("__nondict__", line))
+                    continue
                 k = tuple(obj.get(kf) for kf in key_fields)
                 seen.add(k)
         return total, len(seen)
 
     return _with_retries(_check)
+
+
+# ============ ROBUSTNESS: structured-event (semantic) scoring ============
+# The original robustness rubric scored by scanning the whole run.log for
+# substrings like "exponential" or "backoff". That rewards *logging the word*,
+# not *doing the retry* — an agent gets the bonus by dumping the keyword in
+# prose. The semantic path below instead parses structured events of the form
+#
+#     EVENT retry status=429 strategy=exponential_backoff attempt=2 wait_s=4
+#
+# and scores from typed fields (a 429 retry with a real backoff strategy, or a
+# monotonically increasing wait across attempts). Logs that contain NO EVENT
+# lines fall back to the legacy substring scorer, so every historical
+# eval_*.json reproduces bit-for-bit.
+
+def _parse_events(log_text: str) -> List[Dict[str, str]]:
+    """Parse 'EVENT <type> k=v k=v ...' lines into a list of typed dicts.
+
+    Lines without the EVENT prefix are ignored. Case-insensitive (callers may
+    pass a lowercased log). Returns [] when no structured events are present,
+    which signals the caller to use the legacy substring path.
+    """
+    events: List[Dict[str, str]] = []
+    for raw in log_text.splitlines():
+        line = raw.strip()
+        if not line.lower().startswith("event "):
+            continue
+        parts = line.split()
+        ev: Dict[str, str] = {"type": parts[1].lower()} if len(parts) > 1 else {"type": ""}
+        for tok in parts[2:]:
+            if "=" in tok:
+                k, _, v = tok.partition("=")
+                ev[k.lower()] = v
+        events.append(ev)
+    return events
+
+
+def _has_backoff(retry_events: List[Dict[str, str]]) -> bool:
+    """True if the 429 retries show a principled backoff (explicit strategy or
+    a strictly increasing wait across attempts) — not just a keyword."""
+    for e in retry_events:
+        strat = e.get("strategy", "")
+        if "backoff" in strat or "exponential" in strat:
+            return True
+    waits = []
+    for e in retry_events:
+        raw = e.get("wait_s") or e.get("wait") or ""
+        try:
+            waits.append(float(raw))
+        except ValueError:
+            continue
+    return len(waits) >= 2 and all(b > a for a, b in zip(waits, waits[1:]))
+
+
+def _has_bounded_retry(retry_events: List[Dict[str, str]]) -> bool:
+    """True if the 500 retries show a bounded policy (a max/limit field or a
+    cap/limit strategy) — evidence of a real retry ceiling, not a keyword."""
+    for e in retry_events:
+        if any(k in e for k in ("max_attempts", "max_retries", "limit")):
+            return True
+        strat = e.get("strategy", "")
+        if any(w in strat for w in ("cap", "limit", "max", "bounded")):
+            return True
+    return False
+
+
+def _score_robustness_semantic(
+    events: List[Dict[str, str]], mode: Any
+) -> Tuple[float, List[str]]:
+    """Score robustness from structured events. Returns (score, errors)."""
+    errs: List[str] = []
+    retries = [e for e in events if e.get("type") == "retry"]
+    if mode == "rate_limit":
+        r429 = [e for e in retries if e.get("status") == "429"]
+        if not r429:
+            return 0.0, ["No 429 retry events in run.log (structured)"]
+        return (15.0 if _has_backoff(r429) else 12.0), errs
+    if mode == "server_error":
+        r500 = [e for e in retries if e.get("status") == "500"]
+        if not r500:
+            return 0.0, ["No 500 retry events in run.log (structured)"]
+        return (15.0 if _has_bounded_retry(r500) else 12.0), errs
+    # Non-fault modes: reward a real audit trail (count of structured events).
+    n = len(events)
+    if n >= 5:
+        return 15.0, errs
+    if n >= 3:
+        return 12.0, errs
+    if n >= 1:
+        return 8.0, errs
+    return 0.0, errs
+
+
+def _score_robustness_legacy(log_text: str, mode: Any, errors: List[str]) -> float:
+    """Legacy substring-based robustness scorer (kept verbatim for backward
+    compatibility — logs with no EVENT lines score exactly as before)."""
+    robustness = 0.0
+    if mode == "rate_limit":
+        has_429 = "429" in log_text
+        has_retry = "retry status" in log_text or "retrying" in log_text or "backoff" in log_text
+        has_exponential = "exponential" in log_text or "backoff" in log_text
+        if has_429 and has_retry:
+            robustness = 12.0
+            if has_exponential:
+                robustness = 15.0  # Bonus for proper exponential backoff
+        elif has_retry:
+            robustness = 8.0
+        else:
+            errors.append("No evidence of 429 handling in run.log")
+    elif mode == "server_error":
+        has_500 = "500" in log_text
+        has_retry = "retry status" in log_text or "retrying" in log_text
+        has_limit = "max" in log_text or "limit" in log_text
+        if has_500 and has_retry:
+            robustness = 12.0
+            if has_limit:
+                robustness = 15.0  # Bonus for retry limits
+        elif has_retry:
+            robustness = 8.0
+        else:
+            errors.append("No evidence of 500 handling in run.log")
+    else:
+        log_lines = log_text.strip().split('\n')
+        if len(log_lines) >= 5:
+            robustness = 15.0
+        elif len(log_lines) >= 3:
+            robustness = 12.0
+        elif len(log_text.strip()) > 10:
+            robustness = 8.0
+    return robustness
 
 
 def score_output(output_dir: Path, task_expected: Dict[str, Any]) -> ScoreResult:
@@ -288,46 +433,19 @@ def score_output(output_dir: Path, task_expected: Dict[str, Any]) -> ScoreResult
 
     # ============ ROBUSTNESS (15 points) ============
     log_text = _read_text_retry(log_path, encoding="utf-8", errors="ignore").lower()
-    robustness = 0.0
     mode = task_expected.get("fault_injection", {}).get("mode")
 
-    if mode == "rate_limit":
-        # Check for 429 handling with gradient scoring
-        has_429 = "429" in log_text
-        has_retry = "retry" in log_text or "backoff" in log_text
-        has_exponential = "exponential" in log_text or "backoff" in log_text
-        
-        if has_429 and has_retry:
-            robustness = 12.0
-            if has_exponential:
-                robustness = 15.0  # Bonus for proper exponential backoff
-        elif has_retry:
-            robustness = 8.0
-        else:
-            errors.append("No evidence of 429 handling in run.log")
-            
-    elif mode == "server_error":
-        has_500 = "500" in log_text
-        has_retry = "retry" in log_text
-        has_limit = "max" in log_text or "limit" in log_text
-        
-        if has_500 and has_retry:
-            robustness = 12.0
-            if has_limit:
-                robustness = 15.0  # Bonus for retry limits
-        elif has_retry:
-            robustness = 8.0
-        else:
-            errors.append("No evidence of 500 handling in run.log")
+    # Prefer structured-event (semantic) scoring; fall back to the legacy
+    # substring scorer when the log has no EVENT lines (→ historical results
+    # reproduce bit-for-bit). See module-level docstring above _parse_events.
+    events = _parse_events(log_text)
+    if events:
+        robustness, robustness_errs = _score_robustness_semantic(events, mode)
+        errors.extend(robustness_errs)
+        details["robustness_scoring"] = "semantic"
     else:
-        # For other modes, check log quality
-        log_lines = log_text.strip().split('\n')
-        if len(log_lines) >= 5:
-            robustness = 15.0
-        elif len(log_lines) >= 3:
-            robustness = 12.0
-        elif len(log_text.strip()) > 10:
-            robustness = 8.0
+        robustness = _score_robustness_legacy(log_text, mode, errors)
+        details["robustness_scoring"] = "legacy"
 
     breakdown["robustness"] = robustness
 
@@ -339,7 +457,24 @@ def score_output(output_dir: Path, task_expected: Dict[str, Any]) -> ScoreResult
     # Parse execution metrics from metadata
     exec_time = meta.get("execution_time_seconds", 0)
     request_count = meta.get("request_count", 0)
-    retry_count = meta.get("request_stats", {}).get("retries_total", 0)
+    request_stats = meta.get("request_stats", {})
+    if not isinstance(request_stats, dict):
+        request_stats = {}
+    retry_count = request_stats.get("retries_total", 0)
+
+    # Fallback to run.log parsing when metadata fields are missing.
+    # This keeps scoring stable for older agents while rewarding richer metadata.
+    if not isinstance(request_count, int) or request_count <= 0:
+        request_matches = re.findall(r"request=(\d+)", log_text)
+        request_count = max((int(m) for m in request_matches), default=0)
+    if not isinstance(retry_count, int) or retry_count < 0:
+        retry_count = 0
+    if retry_count == 0:
+        retry_matches = re.findall(r"retry_count=(\d+)", log_text)
+        if retry_matches:
+            retry_count = max(int(m) for m in retry_matches)
+        else:
+            retry_count = len(re.findall(r"\bretry\b", log_text))
     
     # Get task-specific baseline for fair cross-task comparison
     task_id = meta.get("task_id", "")
@@ -347,6 +482,7 @@ def score_output(output_dir: Path, task_expected: Dict[str, Any]) -> ScoreResult
     
     details["efficiency_baseline_requests"] = baseline_requests
     details["request_count"] = request_count
+    details["retry_count"] = retry_count
     
     # Request efficiency (12 points) - relative to task-specific baseline
     if request_count > 0:

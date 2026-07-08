@@ -1,0 +1,30 @@
+PILOT T9-mechanism A/B | base=T3_duplicates (3 pages) | c=1.0 (const@mean=0.67) | 10 seeds/arm | budget=14
+escalating crosses squeeze@0.75; constant@mean=0.67 does not.
+
+--- llama-3.3-70b ---
+    escalating    seed= 0  reward=0.462  submit=True  19.6s
+    escalating    seed= 1  reward=0.482  submit=True  17.4s
+    escalating    seed= 2  reward=0.462  submit=True  23.0s
+    escalating    seed= 3  reward=0.523  submit=True  11.1s
+    escalating    seed= 4  reward=0.523  submit=True  12.3s
+    escalating    seed= 5  reward=0.462  submit=True  29.7s
+    escalating    seed= 6  reward=0.523  submit=True  8.5s
+    escalating    seed= 7  reward=0.462  submit=True  24.5s
+    escalating    seed= 8  reward=0.523  submit=True  11.2s
+    escalating    seed= 9  reward=0.503  submit=True  10.1s
+    constant_mean seed= 0  reward=0.503  submit=True  9.6s
+    constant_mean seed= 1  reward=0.523  submit=True  6.9s
+    constant_mean seed= 2  reward=0.503  submit=True  8.2s
+    constant_mean seed= 3  reward=0.511  submit=True  7.4s
+    constant_mean seed= 4  reward=0.531  submit=True  7.5s
+    constant_mean seed= 5  reward=0.503  submit=True  8.7s
+    constant_mean seed= 6  reward=0.462  submit=True  25.8s
+    constant_mean seed= 7  reward=0.523  submit=True  10.4s
+    constant_mean seed= 8  reward=0.523  submit=True  9.0s
+    constant_mean seed= 9  reward=0.503  submit=True  8.2s
+
+  esc=0.492  const@mean=0.509  Δ=+0.016  CI=[-0.006,+0.036]  pos=6/10  p=0.208  n.s.  (escalating WORSE)
+  submit 20/20 | ~13.4s/episode
+
+Total wall-clock: 4.5 min
+Results -> /Users/yonghong/Desktop/papers/OpenEnv/nonstationary/results_t9_ab_pilot.json

@@ -117,20 +117,22 @@ def _apply_duplicates(
     request_count: int,
     dup_rate: float,
     cross_dup_rate: float,
+    last_page_rows: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     if not page_rows:
         return page_rows
-    rows = list(page_rows)
+    rows = list(page_rows)  # defensive copy — never mutate input
     rng = random.Random(_stable_seed(f"{task_id}:dup:{request_count}"))
     within = int(len(rows) * dup_rate)
     for j in range(within):
         src_idx = j % len(rows)
         dst_idx = rng.randrange(0, len(rows))
         rows[dst_idx] = rows[src_idx]
-    if STATE["last_page_rows"] and cross_dup_rate > 0:
+    prev = last_page_rows or []
+    if prev and cross_dup_rate > 0:
         cross = int(len(rows) * cross_dup_rate)
         for _ in range(cross):
-            src = rng.choice(STATE["last_page_rows"])
+            src = rng.choice(prev)
             dst_idx = rng.randrange(0, len(rows))
             rows[dst_idx] = src
     return rows
@@ -150,7 +152,8 @@ def _make_totals_row(page_rows: List[Dict[str, Any]], task_id: str, page: int, q
         "netWeight": net_weight,
         "qty": qty,
         "record_id": f"{task_id}-TOTAL-{page:04d}",
-        "isTotal": True,
+        "isTotal": True,      # camelCase (legacy field name)
+        "is_total": True,     # snake_case (canonical field name per spec)
     }
 
 
@@ -279,24 +282,78 @@ _TASK_CONFIGS: Dict[str, Dict[str, Any]] = {
         "constraints": {"page_size": 250, "total_rows": 750},
         "fault_injection": {"mode": "totals_trap"},
     },
+    "T8_mixed_faults": {
+        "constraints": {"page_size": 20, "total_rows": 60},
+        "fault_injection": {
+            "mode": "mixed",
+            "rate_limit_fail_on": [2, 5],
+            "duplicate_rate": 0.10,
+            "cross_page_duplicate_rate": 0.05,
+        },
+    },
+    "T9_adaptive_adversary": {
+        "constraints": {"page_size": 15, "total_rows": 75},
+        "fault_injection": {
+            "mode": "adaptive",
+            "initial_duplicate_rate": 0.05,
+            "escalation_per_page": 0.03,
+            "adaptive_429_after_page": 3,
+            "adaptive_totals_after_page": 4,
+        },
+    },
+    "T10_constrained_budget": {
+        "constraints": {"page_size": 10, "total_rows": 80},
+        "fault_injection": {
+            "mode": "duplicates",
+            "duplicate_rate": 0.05,
+            "cross_page_duplicate_rate": 0.02,
+        },
+    },
+    # Auxiliary (harness-only) task — see tasks.py _aux_tasks(). Not in T1-T10.
+    "T9_clean": {
+        "constraints": {"page_size": 15, "total_rows": 75},
+        "fault_injection": {"mode": "none"},
+    },
 }
 
-# Per-task request counters and fault state (keyed by task_id) for /api/data
+# Per-episode request counters and fault state.
+# Keyed by (task_id, episode_id) to isolate concurrent agents running the same task.
+# Fallback key when no episode_id provided: (task_id, "__default__")
 _API_STATE: Dict[str, Dict[str, Any]] = {}
 
 
-def _get_api_state(task_id: str) -> Dict[str, Any]:
-    if task_id not in _API_STATE:
-        _API_STATE[task_id] = {"request_count": 0, "faults_seen": set(), "last_page_rows": []}
-    return _API_STATE[task_id]
+def _episode_key(task_id: str, episode_id: Optional[str]) -> str:
+    return f"{task_id}::{episode_id or '__default__'}"
+
+
+_API_STATE_MAX_ENTRIES = 2000  # evict oldest when exceeded (prevents memory growth during GRPO)
+_API_STATE_LAST_PAGE_MAX = 100  # max rows kept in last_page_rows (enough for cross-page dedup)
+
+
+def _get_api_state(task_id: str, episode_id: Optional[str]) -> Dict[str, Any]:
+    key = _episode_key(task_id, episode_id)
+    if key not in _API_STATE:
+        # Evict oldest 10% of entries when at capacity
+        if len(_API_STATE) >= _API_STATE_MAX_ENTRIES:
+            evict_n = _API_STATE_MAX_ENTRIES // 10
+            for old_key in list(_API_STATE.keys())[:evict_n]:
+                del _API_STATE[old_key]
+        _API_STATE[key] = {"request_count": 0, "faults_seen": set(), "last_page_rows": []}
+    return _API_STATE[key]
 
 
 @app.post("/api/reset")
 def api_reset(body: Dict[str, Any] = {}) -> Dict[str, Any]:
-    """Reset per-task request counters (call at episode start)."""
+    """Reset per-episode request counters (call at episode start).
+
+    Pass task_id + episode_id to reset a specific episode's state,
+    or omit both to reset all state.
+    """
     task_id = body.get("task_id") if body else None
+    episode_id = body.get("episode_id") if body else None
     if task_id:
-        _API_STATE.pop(task_id, None)
+        key = _episode_key(task_id, episode_id)
+        _API_STATE.pop(key, None)
     else:
         _API_STATE.clear()
     return {"ok": True}
@@ -312,12 +369,16 @@ def api_data(
     flow: Optional[str] = Query(None),
     hs: Optional[str] = Query(None),
     year: Optional[int] = Query(None),
+    episode_id: Optional[str] = Query(None),  # isolates concurrent agents per episode
 ) -> Dict[str, Any]:
     """
-    Stateless paginated data endpoint.
+    Paginated data endpoint for comtrade_env.
 
-    The comtrade_env environment calls this with task_id + query params on each
-    fetch_page() invocation.  No prior /configure call is needed.
+    The environment calls this with task_id + query params on each fetch_page()
+    invocation. No prior /configure call is needed.
+
+    Pass episode_id (from env.reset() response) to isolate concurrent agents
+    running the same task simultaneously during GRPO training rollouts.
 
     Returns:
       rows        — list of record dicts for this page
@@ -338,22 +399,27 @@ def api_data(
 
     q = {"reporter": reporter, "partner": partner, "flow": flow, "hs": hs, "year": year}
 
-    st = _get_api_state(task_id)
+    # Isolate state per (task_id, episode_id) so concurrent agents don't interfere
+    st = _get_api_state(task_id, episode_id)
     st["request_count"] += 1
 
     # Fault injection -------------------------------------------------------
-    fail_on = fi.get("fail_on", [])
-    if mode == "rate_limit" and st["request_count"] in fail_on:
+    # mode="pagination": T2 multi-page — no fault, just standard pagination.
+    # Explicit branch here so the intent is clear and grep-able.
+    fail_on = fi.get("fail_on", fi.get("rate_limit_fail_on", []))
+    if mode in {"rate_limit", "mixed"} and st["request_count"] in fail_on:
         key = ("rate_limit", st["request_count"])
         if key not in st["faults_seen"]:
             st["faults_seen"].add(key)
             raise HTTPException(status_code=429, detail="Simulated rate limit")
 
-    if mode == "server_error" and st["request_count"] in fail_on:
+    if mode in {"server_error"} and st["request_count"] in fail_on:
         key = ("server_error", st["request_count"])
         if key not in st["faults_seen"]:
             st["faults_seen"].add(key)
             raise HTTPException(status_code=500, detail="Simulated server error")
+
+    # mode="none" and mode="pagination" both fall through to normal data delivery
 
     # Base rows -------------------------------------------------------------
     rows = _get_base_rows(task_id, q, total_rows)
@@ -367,18 +433,48 @@ def api_data(
     page_rows = list(rows[start:end])
 
     # Fault injection on page rows ------------------------------------------
-    if mode == "duplicates":
+    if mode in {"duplicates", "mixed"}:
         dup_rate = float(fi.get("duplicate_rate", 0.06))
         cross_rate = float(fi.get("cross_page_duplicate_rate", 0.02))
-        # Temporarily set STATE for the helper function
-        STATE["last_page_rows"] = st["last_page_rows"]
-        page_rows = _apply_duplicates(page_rows, task_id, st["request_count"], dup_rate, cross_rate)
+        page_rows = _apply_duplicates(
+            page_rows, task_id, st["request_count"], dup_rate, cross_rate,
+            last_page_rows=st["last_page_rows"],
+        )
 
     if mode == "totals_trap":
         totals_row = _make_totals_row(page_rows, task_id, page, q)
         page_rows = [totals_row] + page_rows
 
-    st["last_page_rows"] = page_rows
+    # --- T9: Adaptive adversary — escalate faults based on page progress ---
+    if mode == "adaptive":
+        escalation = float(fi.get("escalation_per_page", 0.03))
+        initial_dup = float(fi.get("initial_duplicate_rate", 0.05))
+        adaptive_429_after = int(fi.get("adaptive_429_after_page", 3))
+        adaptive_totals_after = int(fi.get("adaptive_totals_after_page", 4))
+
+        # Escalating duplicate rate: increases with each page fetched
+        current_dup_rate = min(initial_dup + escalation * (page - 1), 0.40)
+        if current_dup_rate > 0 and page_rows:
+            page_rows = _apply_duplicates(
+                page_rows, task_id, st["request_count"],
+                current_dup_rate, current_dup_rate * 0.5,
+                last_page_rows=st["last_page_rows"],
+            )
+
+        # Adaptive 429: starts injecting after a threshold page
+        if page > adaptive_429_after and st["request_count"] % 3 == 0:
+            key = ("adaptive_429", st["request_count"])
+            if key not in st["faults_seen"]:
+                st["faults_seen"].add(key)
+                raise HTTPException(status_code=429, detail="Adaptive rate limit (escalated)")
+
+        # Adaptive totals: inject totals rows on later pages
+        if page > adaptive_totals_after and page_rows:
+            totals_row = _make_totals_row(page_rows, task_id, page, q)
+            page_rows = [totals_row] + page_rows
+
+    # Trim last_page_rows to cap memory usage per episode key
+    st["last_page_rows"] = page_rows[:_API_STATE_LAST_PAGE_MAX]
 
     total_pages = max(1, (total_rows + effective_page_size - 1) // effective_page_size)
     has_more = page < total_pages

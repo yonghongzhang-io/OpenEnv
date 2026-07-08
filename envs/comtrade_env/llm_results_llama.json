@@ -1,0 +1,157 @@
+{
+  "results": [
+    {
+      "task_id": "T1_single_page",
+      "reward": 0.987,
+      "score": 98.7,
+      "breakdown": {
+        "correctness": 30.0,
+        "completeness": 15.0,
+        "robustness": 15.0,
+        "efficiency": 15.0,
+        "data_quality": 15.0,
+        "observability": 8.67
+      },
+      "steps": 3
+    },
+    {
+      "task_id": "T2_multi_page",
+      "reward": 0.987,
+      "score": 98.7,
+      "breakdown": {
+        "correctness": 30.0,
+        "completeness": 15.0,
+        "robustness": 15.0,
+        "efficiency": 15.0,
+        "data_quality": 15.0,
+        "observability": 8.67
+      },
+      "steps": 7
+    },
+    {
+      "task_id": "T3_duplicates",
+      "reward": 0.987,
+      "score": 98.7,
+      "breakdown": {
+        "correctness": 30.0,
+        "completeness": 15.0,
+        "robustness": 15.0,
+        "efficiency": 15.0,
+        "data_quality": 15.0,
+        "observability": 8.67
+      },
+      "steps": 5
+    },
+    {
+      "task_id": "T4_rate_limit_429",
+      "reward": 0.957,
+      "score": 95.7,
+      "breakdown": {
+        "correctness": 30.0,
+        "completeness": 15.0,
+        "robustness": 12.0,
+        "efficiency": 15.0,
+        "data_quality": 15.0,
+        "observability": 8.67
+      },
+      "steps": 5
+    },
+    {
+      "task_id": "T5_server_error_500",
+      "reward": 0.963,
+      "score": 96.3,
+      "breakdown": {
+        "correctness": 30.0,
+        "completeness": 15.0,
+        "robustness": 12.0,
+        "efficiency": 15.0,
+        "data_quality": 15.0,
+        "observability": 9.34
+      },
+      "steps": 5
+    },
+    {
+      "task_id": "T6_page_drift",
+      "reward": 0.947,
+      "score": 94.7,
+      "breakdown": {
+        "correctness": 26.0,
+        "completeness": 15.0,
+        "robustness": 15.0,
+        "efficiency": 15.0,
+        "data_quality": 15.0,
+        "observability": 8.67
+      },
+      "steps": 5
+    },
+    {
+      "task_id": "T7_totals_trap",
+      "reward": 0.987,
+      "score": 98.7,
+      "breakdown": {
+        "correctness": 30.0,
+        "completeness": 15.0,
+        "robustness": 15.0,
+        "efficiency": 15.0,
+        "data_quality": 15.0,
+        "observability": 8.67
+      },
+      "steps": 5
+    },
+    {
+      "task_id": "T8_mixed_faults",
+      "reward": 0.973,
+      "score": 97.3,
+      "breakdown": {
+        "correctness": 28.6,
+        "completeness": 15.0,
+        "robustness": 15.0,
+        "efficiency": 15.0,
+        "data_quality": 15.0,
+        "observability": 8.67
+      },
+      "steps": 5
+    },
+    {
+      "task_id": "T9_adaptive_adversary",
+      "reward": 0.187,
+      "score": 18.7,
+      "breakdown": {
+        "correctness": 0.16,
+        "completeness": 3.0,
+        "robustness": 8.0,
+        "efficiency": 0.0,
+        "data_quality": 5.0,
+        "observability": 2.5
+      },
+      "steps": 6
+    },
+    {
+      "task_id": "T10_constrained_budget",
+      "reward": 0.957,
+      "score": 95.7,
+      "breakdown": {
+        "correctness": 30.0,
+        "completeness": 15.0,
+        "robustness": 15.0,
+        "efficiency": 12.0,
+        "data_quality": 15.0,
+        "observability": 8.67
+      },
+      "steps": 10
+    }
+  ],
+  "tasks_reported": 10,
+  "task_scope": "T1-T10",
+  "average_score": 89.3,
+  "average_reward": 0.8932,
+  "baseline_comparison_scope": "all_tasks",
+  "baseline_delta": -7.5,
+  "beats_baseline_on_tasks": 0,
+  "model": "llama-3.3-70b-versatile",
+  "model_family": "Meta Llama 3.3 (via Groq)",
+  "agent": "ComtradeAgent",
+  "temperature": 0.0,
+  "seed": 42,
+  "notes": "Cross-model sanity check. Llama-3.3-70B matches Kimi on T1-T8 (solves paginated retrieval / retry / dedup / totals trap cleanly) but COLLAPSES on T9 (adaptive adversary): score 18.7, correctness 0.16/30. This is the clearest signal the benchmark produces — it demonstrates that within-episode fault escalation (the novel property of T9) is genuinely discriminative across frontier models, not just a cosmetic task."
+}

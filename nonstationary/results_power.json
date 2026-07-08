@@ -1,0 +1,87 @@
+{
+  "meta": {
+    "pages": 5,
+    "c": 1.0,
+    "beta": 0.1,
+    "derail_factor": 0.25,
+    "matched_mean_intensity": 0.6,
+    "n_grid": [
+      3,
+      5,
+      8,
+      12,
+      20,
+      30,
+      50
+    ],
+    "n_repl": 400,
+    "boot_iters": 400,
+    "decision": "paired bootstrap CI (alpha=0.05) excludes 0"
+  },
+  "configs": {
+    "null_control": {
+      "tau": 1.01,
+      "kappa": 0.6,
+      "note": "tau>peak: no arm crosses -> \u0394\u22480 (size check)",
+      "true_delta": -0.00026000000000000003,
+      "esc_std": 0.10542483151516059,
+      "power": {
+        "3": 0.0775,
+        "5": 0.065,
+        "8": 0.075,
+        "12": 0.0525,
+        "20": 0.0925,
+        "30": 0.06,
+        "50": 0.0425
+      }
+    },
+    "small_effect": {
+      "tau": 0.85,
+      "kappa": 0.25,
+      "note": "mean<tau<peak, mild collapse",
+      "true_delta": 0.03186,
+      "esc_std": 0.12459341515505544,
+      "power": {
+        "3": 0.11,
+        "5": 0.115,
+        "8": 0.1025,
+        "12": 0.145,
+        "20": 0.1825,
+        "30": 0.2575,
+        "50": 0.31
+      }
+    },
+    "medium_effect": {
+      "tau": 0.8,
+      "kappa": 0.45,
+      "note": "mean<tau<peak, moderate collapse",
+      "true_delta": 0.05841999999999999,
+      "esc_std": 0.13142541268719682,
+      "power": {
+        "3": 0.15,
+        "5": 0.2275,
+        "8": 0.2075,
+        "12": 0.33,
+        "20": 0.385,
+        "30": 0.5725,
+        "50": 0.7025
+      }
+    },
+    "large_effect": {
+      "tau": 0.7,
+      "kappa": 0.65,
+      "note": "mean<tau<peak, severe collapse (T9-GPT-5-like)",
+      "true_delta": 0.20859,
+      "esc_std": 0.16086097071695174,
+      "power": {
+        "3": 0.485,
+        "5": 0.745,
+        "8": 0.8375,
+        "12": 0.9175,
+        "20": 0.9975,
+        "30": 1.0,
+        "50": 1.0
+      }
+    }
+  }
+}

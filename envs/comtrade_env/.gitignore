@@ -1,0 +1,35 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+grpo_output/
+grpo_smoke/
+grpo_smoke_lora/
+grpo_smoke_stab/
+grpo_gradient_training/
+*.log
+
+# Model weights / checkpoints — never commit (publish to HF Hub instead)
+*.safetensors
+*.bin
+*.pt
+*.ckpt
+
+# Large reference docs (figure source .py stays tracked; heavy binaries don't)
+The OpenEnv Challenge*.pdf
+.DS_Store
+.claude/
+submission_package.md
+
+# Secrets — never commit
+.env
+.env.*
+*.env
+!.env.example
+
+# Private Kimi probe outputs
+kimi_t9_t10_*.json
+
+# Submission staging materials (team member PII)
+submission/
+eval_*.json

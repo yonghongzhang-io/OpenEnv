@@ -1,0 +1,43 @@
+{
+  "task": "T3_duplicates",
+  "agent": "slim",
+  "adversary": "none",
+  "models": {
+    "qwen2.5-7b": {
+      "rewards": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "submits": 0,
+      "model_id": "Qwen/Qwen2.5-7B-Instruct-Turbo"
+    },
+    "llama-3.3-70b": {
+      "rewards": [
+        0.503,
+        0.523,
+        0.523
+      ],
+      "submits": 3,
+      "model_id": "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+    },
+    "gpt-5": {
+      "rewards": [
+        0.775,
+        0.782,
+        0.875
+      ],
+      "submits": 3,
+      "model_id": "gpt-5"
+    },
+    "claude-sonnet-4-6": {
+      "rewards": [
+        0.908,
+        0.978,
+        0.942
+      ],
+      "submits": 3,
+      "model_id": "claude-sonnet-4-6"
+    }
+  }
+}

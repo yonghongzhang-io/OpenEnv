@@ -5,17 +5,24 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-FastAPI application for the Officeqa Env Environment.
+FastAPI application for the OfficeQA Environment.
 
-This module creates an HTTP server that exposes the OfficeqaEnvironment
-over HTTP and WebSocket endpoints, compatible with EnvClient.
+This module creates an HTTP server that exposes the OfficeQAEnvironment
+over HTTP, WebSocket, and MCP endpoints, compatible with EnvClient and
+MCPToolClient.
 
 Endpoints:
-    - POST /reset: Reset the environment
-    - POST /step: Execute an action
-    - GET /state: Get current environment state
-    - GET /schema: Get action/observation schemas
-    - WS /ws: WebSocket endpoint for persistent sessions
+    - POST /reset:  Reset the environment, sample a new question
+    - POST /step:   Submit an OfficeQAAction (answer) and receive reward
+    - GET  /state:  Get current environment state
+    - GET  /schema: Get action/observation schemas
+    - WS   /ws:     WebSocket endpoint for persistent sessions (RL training)
+    - POST /mcp:    MCP JSON-RPC endpoint for tool-calling agents (production)
+
+MCP Tools (available at /mcp in production mode):
+    get_question()       — retrieve the current question and context
+    search_context(q)    — search for additional relevant document snippets
+    submit_answer(ans)   — score the answer and end the episode
 
 Usage:
     # Development (with auto-reload):
@@ -40,13 +47,15 @@ from models import OfficeQAAction, OfficeQAObservation
 from .officeqa_env_environment import OfficeQAEnvironment
 
 
-# Create the app with web interface and README integration
+# Create the app with web interface and README integration.
+# max_concurrent_envs=8 supports parallel GRPO rollouts.
+# OfficeQAEnvironment.SUPPORTS_CONCURRENT_SESSIONS=True guarantees session isolation.
 app = create_app(
     OfficeQAEnvironment,
     OfficeQAAction,
     OfficeQAObservation,
     env_name="officeqa_env",
-    max_concurrent_envs=1,  # increase this number to allow more concurrent WebSocket sessions
+    max_concurrent_envs=8,
 )
 
 

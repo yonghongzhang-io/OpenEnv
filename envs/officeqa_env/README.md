@@ -1,255 +1,254 @@
 ---
-title: Officeqa Env Environment Server
-emoji: 📞
-colorFrom: pink
-colorTo: blue
+title: OfficeQA Environment Server
+emoji: 📄
+colorFrom: blue
+colorTo: indigo
 sdk: docker
 pinned: false
 app_port: 8000
 base_path: /web
 tags:
   - openenv
+  - qa
+  - treasury
+  - rl
 ---
 
-# Officeqa Env Environment
+# OfficeQA Environment
 
-A simple test environment that echoes back messages. Perfect for testing the env APIs as well as demonstrating environment usage patterns.
+An [OpenEnv](https://github.com/meta-pytorch/OpenEnv) RL environment that
+benchmarks LLM agents on question answering over U.S. Treasury Bulletin
+documents.
+
+The agent receives a question and retrieved document snippets as its
+observation, then submits a single answer to receive a reward.
+
+**Dataset**: 790 questions drawn from the OfficeQA benchmark.  
+**Documents**: 697 U.S. Treasury Bulletin files (1939–2025).
+
+---
+
+## Scoring
+
+| Reward | Condition |
+|--------|-----------|
+| `1.0`  | Exact string match after normalization |
+| `0.8`  | Numeric value within 1% (after unit scaling — "2.6 billion" ≈ "2,600,000,000") |
+| `0.6`  | Token-level F1 ≥ 0.7 (strong partial overlap) |
+| `0.3`  | Token-level F1 ≥ 0.4 (weak partial overlap) |
+| `0.0`  | No significant overlap |
+
+---
 
 ## Quick Start
 
-The simplest way to use the Officeqa Env environment is through the `OfficeqaEnv` class:
+```python
+import asyncio
+from officeqa_env import OfficeQAAction, OfficeQAEnv
+
+async def run():
+    async with OfficeQAEnv(base_url="http://localhost:8000") as env:
+        # Reset: receive a question + retrieved context
+        result = await env.reset()
+        obs = result.observation
+        print(f"[{obs.question_id}] ({obs.difficulty}) {obs.question}")
+        print(f"\nContext:\n{obs.context[:500]}...")
+
+        # Step: submit an answer
+        result = await env.step(OfficeQAAction(answer="2,602"))
+        print(f"\nReward:  {result.reward}")
+        print(f"Correct: {result.observation.correct_answer}")
+        print(f"Yours:   {result.observation.submitted_answer}")
+
+asyncio.run(run())
+```
+
+**Synchronous** (via `.sync()` wrapper):
 
 ```python
-from officeqa_env import OfficeqaAction, OfficeqaEnv
+from officeqa_env import OfficeQAAction, OfficeQAEnv
 
-try:
-    # Create environment from Docker image
-    officeqa_envenv = OfficeqaEnv.from_docker_image("officeqa_env-env:latest")
+with OfficeQAEnv(base_url="http://localhost:8000").sync() as env:
+    result = env.reset()
+    obs = result.observation
 
-    # Reset
-    result = officeqa_envenv.reset()
-    print(f"Reset: {result.observation.echoed_message}")
+    print(f"Question: {obs.question}")
+    print(f"Difficulty: {obs.difficulty}")
+    print(f"Source files: {obs.source_files}")
 
-    # Send multiple messages
-    messages = ["Hello, World!", "Testing echo", "Final message"]
-
-    for msg in messages:
-        result = officeqa_envenv.step(OfficeqaAction(message=msg))
-        print(f"Sent: '{msg}'")
-        print(f"  → Echoed: '{result.observation.echoed_message}'")
-        print(f"  → Length: {result.observation.message_length}")
-        print(f"  → Reward: {result.reward}")
-
-finally:
-    # Always clean up
-    officeqa_envenv.close()
+    result = env.step(OfficeQAAction(answer="42.5 billion"))
+    print(f"Reward: {result.reward}")
 ```
 
-That's it! The `OfficeqaEnv.from_docker_image()` method handles:
-- Starting the Docker container
-- Waiting for the server to be ready
-- Connecting to the environment
-- Container cleanup when you call `close()`
+---
 
-## Building the Docker Image
+## Action & Observation
 
-Before using the environment, you need to build the Docker image:
+### `OfficeQAAction`
+
+| Field    | Type  | Description                              |
+|----------|-------|------------------------------------------|
+| `answer` | `str` | The agent's answer to the current question |
+
+### `OfficeQAObservation`
+
+| Field            | Type            | When populated   | Description |
+|------------------|-----------------|------------------|-------------|
+| `question`       | `str`           | reset + step     | The question to answer |
+| `context`        | `str`           | reset only       | Retrieved Treasury Bulletin snippets |
+| `source_files`   | `List[str]`     | reset only       | Source filenames used for retrieval |
+| `question_id`    | `str`           | reset + step     | Unique question ID (e.g. `UID0001`) |
+| `difficulty`     | `str`           | reset + step     | `"easy"` / `"medium"` / `"hard"` |
+| `correct_answer` | `Optional[str]` | step only        | Ground-truth answer (revealed after submission) |
+| `submitted_answer`| `Optional[str]`| step only        | The answer the agent submitted |
+| `reward`         | `float`         | step only        | Score for this episode (0.0–1.0) |
+| `done`           | `bool`          | always           | `True` after step (single-step episodes) |
+
+---
+
+## Running the Server
 
 ```bash
-# From project root
-docker build -t officeqa_env-env:latest -f server/Dockerfile .
+# From the officeqa_env directory
+uvicorn server.app:app --port 8000
+
+# Or with Docker
+docker build -t officeqa-env:latest -f server/Dockerfile .
+docker run -p 8000:8000 officeqa-env:latest
 ```
+
+**Environment variables** (all optional):
+
+| Variable              | Default                              | Description |
+|-----------------------|--------------------------------------|-------------|
+| `OFFICEQA_DATASET`    | `data/officeqa.csv`                  | Path to the QA CSV file |
+| `TREASURY_DATA_DIR`   | `treasury_data/`                     | Directory of `.txt` bulletin files |
+| `SOURCE_MAX_CHARS`    | `8000`                               | Max chars per retrieved snippet |
+| `MAX_SOURCE_FILES`    | `2`                                  | Max source files to retrieve |
+
+---
+
+## Filtering by Difficulty
+
+You can pin episodes to a specific difficulty level:
+
+```python
+async with OfficeQAEnv(base_url="http://localhost:8000") as env:
+    # Only sample hard questions
+    result = await env.reset(difficulty="hard")
+    obs = result.observation
+    assert obs.difficulty == "hard"
+```
+
+Supported values: `"easy"`, `"medium"`, `"hard"` (case-insensitive).
+
+---
+
+## GRPO Training Integration
+
+```python
+import asyncio
+from officeqa_env import OfficeQAAction, OfficeQAEnv
+
+async def rollout(env_url: str, llm_fn, n_episodes: int = 100):
+    """Collect (prompt, answer, reward) tuples for GRPO."""
+    results = []
+    async with OfficeQAEnv(base_url=env_url) as env:
+        for _ in range(n_episodes):
+            result = await env.reset()
+            obs = result.observation
+
+            # Build prompt for the LLM
+            prompt = (
+                f"Answer the following question based on the provided context.\n\n"
+                f"Question: {obs.question}\n\n"
+                f"Context:\n{obs.context}\n\n"
+                f"Answer concisely (number, date, or short phrase):"
+            )
+
+            # Generate answer with your LLM
+            answer = await llm_fn(prompt)
+
+            # Submit and collect reward
+            result = await env.step(OfficeQAAction(answer=answer))
+            results.append({
+                "prompt": prompt,
+                "answer": answer,
+                "reward": result.reward,
+                "correct": result.observation.correct_answer,
+                "difficulty": obs.difficulty,
+            })
+
+    return results
+```
+
+---
+
+## Concurrent Sessions (for parallel GRPO rollouts)
+
+Multiple agents can run simultaneously — each WebSocket connection gets its
+own isolated environment session:
+
+```python
+import asyncio
+from officeqa_env import OfficeQAAction, OfficeQAEnv
+
+async def single_episode(env_url: str, agent_id: int) -> float:
+    async with OfficeQAEnv(base_url=env_url) as env:
+        result = await env.reset()
+        answer = f"placeholder-{agent_id}"          # replace with real LLM call
+        result = await env.step(OfficeQAAction(answer=answer))
+        return result.reward
+
+async def parallel_rollouts(env_url: str, n: int = 8):
+    tasks = [single_episode(env_url, i) for i in range(n)]
+    rewards = await asyncio.gather(*tasks)
+    print(f"Mean reward: {sum(rewards) / len(rewards):.3f}")
+
+asyncio.run(parallel_rollouts("http://localhost:8000", n=8))
+```
+
+> **Note**: The server is configured with `max_concurrent_envs=8`.  
+> Increase this value in `server/app.py` to support more parallel sessions.
+
+---
 
 ## Deploying to Hugging Face Spaces
 
-You can easily deploy your OpenEnv environment to Hugging Face Spaces using the `openenv push` command:
-
 ```bash
-# From the environment directory (where openenv.yaml is located)
+# From the officeqa_env directory
 openenv push
 
-# Or specify options
-openenv push --namespace my-org --private
+# Or specify a target
+openenv push --repo-id my-org/officeqa-env --private
 ```
 
-The `openenv push` command will:
-1. Validate that the directory is an OpenEnv environment (checks for `openenv.yaml`)
-2. Prepare a custom build for Hugging Face Docker space (enables web interface)
-3. Upload to Hugging Face (ensuring you're logged in)
+After deployment the space exposes:
+- **`/web`** — Interactive UI for human exploration
+- **`/docs`** — OpenAPI / Swagger documentation
+- **`/health`** — Health check endpoint
+- **`/ws`** — WebSocket endpoint for persistent sessions
 
-### Prerequisites
-
-- Authenticate with Hugging Face: The command will prompt for login if not already authenticated
-
-### Options
-
-- `--directory`, `-d`: Directory containing the OpenEnv environment (defaults to current directory)
-- `--repo-id`, `-r`: Repository ID in format 'username/repo-name' (defaults to 'username/env-name' from openenv.yaml)
-- `--base-image`, `-b`: Base Docker image to use (overrides Dockerfile FROM)
-- `--private`: Deploy the space as private (default: public)
-
-### Examples
-
-```bash
-# Push to your personal namespace (defaults to username/env-name from openenv.yaml)
-openenv push
-
-# Push to a specific repository
-openenv push --repo-id my-org/my-env
-
-# Push with a custom base image
-openenv push --base-image ghcr.io/meta-pytorch/openenv-base:latest
-
-# Push as a private space
-openenv push --private
-
-# Combine options
-openenv push --repo-id my-org/my-env --base-image custom-base:latest --private
-```
-
-After deployment, your space will be available at:
-`https://huggingface.co/spaces/<repo-id>`
-
-The deployed space includes:
-- **Web Interface** at `/web` - Interactive UI for exploring the environment
-- **API Documentation** at `/docs` - Full OpenAPI/Swagger interface
-- **Health Check** at `/health` - Container health monitoring
-- **WebSocket** at `/ws` - Persistent session endpoint for low-latency interactions
-
-## Environment Details
-
-### Action
-**OfficeqaAction**: Contains a single field
-- `message` (str) - The message to echo back
-
-### Observation
-**OfficeqaObservation**: Contains the echo response and metadata
-- `echoed_message` (str) - The message echoed back
-- `message_length` (int) - Length of the message
-- `reward` (float) - Reward based on message length (length × 0.1)
-- `done` (bool) - Always False for echo environment
-- `metadata` (dict) - Additional info like step count
-
-### Reward
-The reward is calculated as: `message_length × 0.1`
-- "Hi" → reward: 0.2
-- "Hello, World!" → reward: 1.3
-- Empty message → reward: 0.0
-
-## Advanced Usage
-
-### Connecting to an Existing Server
-
-If you already have a Officeqa Env environment server running, you can connect directly:
-
-```python
-from officeqa_env import OfficeqaEnv
-
-# Connect to existing server
-officeqa_envenv = OfficeqaEnv(base_url="<ENV_HTTP_URL_HERE>")
-
-# Use as normal
-result = officeqa_envenv.reset()
-result = officeqa_envenv.step(OfficeqaAction(message="Hello!"))
-```
-
-Note: When connecting to an existing server, `officeqa_envenv.close()` will NOT stop the server.
-
-### Using the Context Manager
-
-The client supports context manager usage for automatic connection management:
-
-```python
-from officeqa_env import OfficeqaAction, OfficeqaEnv
-
-# Connect with context manager (auto-connects and closes)
-with OfficeqaEnv(base_url="http://localhost:8000") as env:
-    result = env.reset()
-    print(f"Reset: {result.observation.echoed_message}")
-    # Multiple steps with low latency
-    for msg in ["Hello", "World", "!"]:
-        result = env.step(OfficeqaAction(message=msg))
-        print(f"Echoed: {result.observation.echoed_message}")
-```
-
-The client uses WebSocket connections for:
-- **Lower latency**: No HTTP connection overhead per request
-- **Persistent session**: Server maintains your environment state
-- **Efficient for episodes**: Better for many sequential steps
-
-### Concurrent WebSocket Sessions
-
-The server supports multiple concurrent WebSocket connections. To enable this,
-modify `server/app.py` to use factory mode:
-
-```python
-# In server/app.py - use factory mode for concurrent sessions
-app = create_app(
-    OfficeqaEnvironment,  # Pass class, not instance
-    OfficeqaAction,
-    OfficeqaObservation,
-    max_concurrent_envs=4,  # Allow 4 concurrent sessions
-)
-```
-
-Then multiple clients can connect simultaneously:
-
-```python
-from officeqa_env import OfficeqaAction, OfficeqaEnv
-from concurrent.futures import ThreadPoolExecutor
-
-def run_episode(client_id: int):
-    with OfficeqaEnv(base_url="http://localhost:8000") as env:
-        result = env.reset()
-        for i in range(10):
-            result = env.step(OfficeqaAction(message=f"Client {client_id}, step {i}"))
-        return client_id, result.observation.message_length
-
-# Run 4 episodes concurrently
-with ThreadPoolExecutor(max_workers=4) as executor:
-    results = list(executor.map(run_episode, range(4)))
-```
-
-## Development & Testing
-
-### Direct Environment Testing
-
-Test the environment logic directly without starting the HTTP server:
-
-```bash
-# From the server directory
-python3 server/officeqa_env_environment.py
-```
-
-This verifies that:
-- Environment resets correctly
-- Step executes actions properly
-- State tracking works
-- Rewards are calculated correctly
-
-### Running Locally
-
-Run the server locally for development:
-
-```bash
-uvicorn server.app:app --reload
-```
+---
 
 ## Project Structure
 
 ```
 officeqa_env/
-├── .dockerignore         # Docker build exclusions
-├── __init__.py            # Module exports
+├── __init__.py            # Module exports: OfficeQAAction, OfficeQAObservation, OfficeQAEnv
 ├── README.md              # This file
 ├── openenv.yaml           # OpenEnv manifest
-├── pyproject.toml         # Project metadata and dependencies
-├── uv.lock                # Locked dependencies (generated)
-├── client.py              # OfficeqaEnv client
-├── models.py              # Action and Observation models
+├── pyproject.toml         # Project dependencies
+├── client.py              # OfficeQAEnv client (EnvClient subclass)
+├── models.py              # Action and Observation model definitions
+├── data/
+│   └── officeqa.csv       # 790-question QA dataset
+├── treasury_data/         # 697 U.S. Treasury Bulletin .txt files
 └── server/
     ├── __init__.py        # Server module exports
     ├── officeqa_env_environment.py  # Core environment logic
-    ├── app.py             # FastAPI application (HTTP + WebSocket endpoints)
+    ├── retrieval.py       # Document retrieval and snippet extraction
+    ├── rubric.py          # Reward computation (exact match + F1 partial credit)
+    ├── app.py             # FastAPI application (HTTP + WebSocket)
     └── Dockerfile         # Container image definition
 ```
